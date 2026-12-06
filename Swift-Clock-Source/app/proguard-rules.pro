@@ -1,0 +1,11 @@
+-keep public class com.abrothers.swiftclock.MainActivity { public <init>(); }
+-keep public class com.abrothers.swiftclock.AlarmListActivity { public <init>(); }
+-keep public class com.abrothers.swiftclock.ClockApp { public <init>(); }
+-keep public class com.abrothers.swiftclock.RecoveryJob { public <init>(); }
+-keep public class com.abrothers.swiftclock.AnnouncementReceiver { public <init>(); }
+-keep public class com.abrothers.swiftclock.MaintenanceReceiver { public <init>(); }
+-keep public class com.abrothers.swiftclock.AlarmReceiver { public <init>(); }
+-keep public class com.abrothers.swiftclock.AlarmService { public <init>(); }
+-dontoptimize
+-keepattributes SourceFile,LineNumberTable,InnerClasses,EnclosingMethod,Signature
+-dontwarn org.jetbrains.annotations.**
