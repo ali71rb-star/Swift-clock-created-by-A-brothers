@@ -1,6 +1,23 @@
 name: Build APK
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Version name
+        required: false
+        default: ''
+      notes:
+        description: What is new in this update
+        required: false
+        default: ''
+      channel:
+        description: stable or beta
+        required: false
+        default: 'stable'
+      beta_hash:
+        description: Hash of the beta code (beta only)
+        required: false
+        default: ''
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -15,10 +32,22 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Add Auto Update to this build
+        env:
+          GHM_VERSION: ${{ github.event.inputs.version }}
+        run: python3 .github/ghm-autoupdate/inject.py
       - name: Build APK
         working-directory: "Swift-Clock"
         run: |
-          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then chmod +x gradlew; ./gradlew assembleRelease --no-daemon; else gradle assembleRelease --no-daemon; fi
+          build() { if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then chmod +x gradlew; ./gradlew assembleRelease --no-daemon; else gradle assembleRelease --no-daemon; fi; }
+          if ! build; then
+            if [ "$GHM_INJECT" = "failed" ]; then exit 1; fi
+            echo "::warning::The build failed with Auto Update added. Building again without Auto Update."
+            git -C "$GITHUB_WORKSPACE" checkout -- .
+            git -C "$GITHUB_WORKSPACE" clean -fdq -e APK
+            echo "GHM_INJECT=failed" >> "$GITHUB_ENV"
+            build
+          fi
       - name: Sign Release APK
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -64,6 +93,32 @@ jobs:
           git commit -m "Add built APK [skip ci]" || echo "Nothing new to commit"
           git pull --rebase --autostash origin "main" || true
           git push origin "HEAD:refs/heads/main"
+      - name: Publish release for Auto Update
+        if: env.GHM_INJECT != 'failed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NOTES: ${{ github.event.inputs.notes }}
+          CHANNEL: ${{ github.event.inputs.channel }}
+          BETA_HASH: ${{ github.event.inputs.beta_hash }}
+        run: |
+          APK=$(ls APK/*.apk | head -n 1)
+          BT_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          INFO=$("$BT_DIR/aapt2" dump badging "$APK" | head -n 1)
+          VCODE=$(echo "$INFO" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+          VNAME=$(echo "$INFO" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          if [ -z "$VCODE" ]; then echo "Could not read versionCode from the APK"; exit 1; fi
+          TAG="v${VNAME:-0}-$VCODE"
+          { if [ -n "$NOTES" ]; then echo "$NOTES"; else echo "Update $VNAME"; fi; echo; echo "---"; echo "versionCode: $VCODE"; } > /tmp/notes.txt
+          SHA=$(sha256sum "$APK" | cut -d' ' -f1)
+          export VCODE VNAME APK SHA
+          python3 -c "import json,os; print(json.dumps({'versionCode':int(os.environ['VCODE']),'versionName':os.environ['VNAME'],'whatsNew':os.environ.get('NOTES',''),'apk':os.path.basename(os.environ['APK']),'size':os.path.getsize(os.environ['APK']),'sha256':os.environ['SHA'],'channel':os.environ.get('CHANNEL') or 'stable','betaCodeHash':os.environ.get('BETA_HASH') or ''}))" > /tmp/update.json
+          if [ "$CHANNEL" = "beta" ]; then
+            gh release delete beta --yes --cleanup-tag || true
+            gh release create beta "$APK" /tmp/update.json --prerelease --title "${VNAME:-Update} ($VCODE) beta" --notes-file /tmp/notes.txt --target "main"
+          else
+            gh release create "$TAG" "$APK" /tmp/update.json --title "${VNAME:-Update} ($VCODE)" --notes-file /tmp/notes.txt --target "main" || { gh release upload "$TAG" "$APK" /tmp/update.json --clobber && gh release edit "$TAG" --notes-file /tmp/notes.txt; }
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: "app-release-signed"
